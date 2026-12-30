@@ -1,0 +1,188 @@
+<!doctype html><html lang="fr"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1"><title>Prism Horizon V8</title><style>body{margin:0;background:#050914;color:white;text-align:center;font:14px Arial}canvas{height:min(78dvh,125vw);display:block;margin:auto;touch-action:none}button{background:#183044;border:1px solid #42778b;border-radius:22px;color:white;font:inherit;padding:12px 18px;margin:6px}p{color:#abc3cd}</style>
+<canvas id="v" width="864" height="1080"></canvas><div><input hidden type=file id="file" accept=".wav,.wave,.mp4,audio/wav,video/mp4,audio/mp4"><button id="pick">Ouvrir WAV ou MP4</button><button id="rot">Arrêter la rotation</button></div>
+<div style="margin:5px auto 10px"><label for="trail">Trace</label> <input style="accent-color:#80ecdb;width:min(48vw,280px);vertical-align:middle" type=range id="trail" min="0.5" max="6" step="0.1" value="2"> <output id="seconds">2,0 s</output></div>
+<audio id="song" controls style="width:min(94vw,520px);height:40px"></audio><div id="info" role="status">Choisis un WAV ou MP4 ou dépose-le ici · Analyse locale</div>
+<style>#info{color:#a7bfce;margin:6px}button{cursor:pointer}#pick{background:#80ecdb;color:#092331;font-weight:bold}canvas{height:min(calc(100dvh - 193px),124vw)}</style>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),song=$('song'),info=$('info'),rot=$('rot')
+let title="Quatre voix",url,stamp=0,tracks=[[],[],[],[]],clock=-1
+const hues=[254,181,38,343]
+function peaks(db,rate){
+ let bins=[],step=rate/(db.length*2)
+ for(let i=Math.max(2,Math.ceil(45/step));i<Math.min(db.length-1,9000/step);i++){
+ let y=db[i];if(y<-94||y<db[i-1]||y<=db[i+1])continue
+ let off=.5*(db[i-1]-db[i+1])/(db[i-1]-2*y+db[i+1])
+ bins.push({f:(i+(Number.isFinite(off)?off:0))*step,y})
+ }
+ bins.sort((a,b)=>b.y-a.y)
+ let best=[]
+ for(let p of bins){
+ if(p.y<bins[0].y-34)break
+ if(best.some(q=>Math.abs(p.f-q.f)<step*3||[2,3,4,5,6].some(n=>p.y<q.y-5&&Math.abs(p.f-q.f*n)<Math.max(step*1.6,p.f*.012))))continue
+ best.push(p);if(best.length===4)break
+ }
+ return best.sort((a,b)=>a.f-b.f)
+}
+function follow(list,t){
+ let out=Array(4),pairs=[]
+ for(let [i,tr] of tracks.entries()){
+ let prev=tr.at(-1);if(!prev||t-prev[0]>.24)continue
+ for(let p of list)pairs.push([Math.abs(Math.log2(p.f/prev[1])),i,p])
+ }
+ for(let [d,i,p] of pairs.sort((a,b)=>a[0]-b[0]))if(d<.32&&!out[i]&&!out.includes(p))out[i]=p
+ for(let p of list)if(!out.includes(p))out[out.findIndex(x=>!x)]=p
+ return out
+}
+const N=2048, rate=22050, hop=882
+const arr=()=>new Float64Array(N),re=arr(),im=arr(),db=arr().subarray(0,N/2)
+const win=arr().map((_,i)=>.5-.5*Math.cos(2*Math.PI*i/N))
+const cs=arr().map((_,i)=>Math.cos(2*Math.PI*i/N)),sn=arr().map((_,i)=>-Math.sin(2*Math.PI*i/N))
+const rev=arr().map((_,i)=>{let j=0;for(let n=N;n>1;n>>=1){j=j*2+(i&1);i>>=1}return j})
+function spectrum(a,mid){
+ for(let i=0;i<N;i++){re[rev[i]]=(a[mid+i-N/2]||0)*win[i];im[i]=0}
+ for(let half=1;half<N;half*=2){
+  let stride=N/(2*half)
+  for(let base=0;base<N;base+=half*2)for(let k=0;k<half;k++){
+   let l=base+k,r=l+half,w=k*stride,u=re[r]*cs[w]-im[r]*sn[w],v=re[r]*sn[w]+im[r]*cs[w]
+   re[r]=re[l]-u;im[r]=im[l]-v;re[l]+=u;im[l]+=v
+  }
+ }
+ for(let i=0;i<N/2;i++)db[i]=10*Math.log10(1e-16+(re[i]**2+im[i]**2)/(N/4)**2)
+ return peaks(db,rate)
+}
+let center=440,now=[],span=2
+$('trail').oninput=e=>{span=Number(e.target.value);$('seconds').textContent=span.toFixed(1).replace('.',',')+' s'}
+async function analyse(audio,id){
+ let separate=audio.numberOfChannels===4
+ let signals=Array.from({length:audio.numberOfChannels},(_,i)=>audio.getChannelData(i))
+ if(!separate&&signals.length>1){
+ let mix=new Float32Array(audio.length)
+ for(let a of signals)for(let j=0;j<a.length;j++)mix[j]+=a[j]/signals.length
+ signals=[mix]
+ }
+ let levels=[],freq=[]
+ tracks=[[],[],[],[]]
+ for(let j=0;j<audio.length;j+=hop){
+  if(j%(hop*120)===0){
+   info.textContent='Analyse locale · '+Math.floor(100*j/audio.length)+' %'
+   await new Promise(resolve=>setTimeout(resolve,0))
+   if(id!==stamp)return
+  }
+  let t=j/rate
+  let notes=separate?signals.map(a=>spectrum(a,j).sort((a,b)=>b.y-a.y)[0]):follow(spectrum(signals[0],j),t)
+  notes.forEach((p,i)=>{if(!p)return
+   let amp=10**(p.y/20)
+   tracks[i].push([t,p.f,amp]);levels.push(amp);freq.push(p.f)
+  })
+ }
+ levels.sort((a,b)=>a-b);freq.sort((a,b)=>a-b)
+ let ref=levels[Math.floor(levels.length*.98)]||1
+ center=freq[Math.floor(freq.length*.5)]||440
+ for(let tr of tracks)for(let p of tr)p[2]/=ref
+ 
+ return separate?'4 canaux · Une couleur par canal':'Jusqu’à 4 fréquences dominantes · Suivi estimé'
+}
+let live=false,ctx,meter,source,lastSample=-1,reference=.04
+const buf=new Float32Array(N)
+function resetLive(){tracks=[[],[],[],[]];lastSample=-1;reference=.04;center=440}
+song.onseeking=()=>{if(live)resetLive()}
+song.onplay=()=>ctx?.resume()
+function sampleLive(t){
+ if(!live||song.paused||song.seeking||t-lastSample<.039)return
+ lastSample=t
+ meter.getFloatTimeDomainData(buf)
+ const notes=follow(spectrum(buf,N/2),t)
+ let loud=0
+ notes.forEach(p=>{loud=max(loud,10**(p.y/20))})
+ reference=max(.0005,reference*.994,loud)
+ notes.forEach((p,i)=>{tracks[i].push([t,p.f,10**(p.y/20)/reference])})
+ for(let tr of tracks)while(tr.length&&tr[0][0]<t-6.1)tr.shift()
+}
+async function loadMedia(f){
+ if(!f)return
+ if(!/\.(?:wave?|mp4)$/i.test(f.name)){info.textContent='Choisis un WAV ou MP4.';return}
+ const id=++stamp
+ try{
+ live=false;song.pause();song.removeAttribute('src');song.load()
+ if(url)URL.revokeObjectURL(url)
+ info.textContent='Décodage local…';tracks=[[],[],[],[]]
+ title=f.name.replace(/\.(?:wave?|mp4)$/i,'')
+ let audio,message
+ if(f.size<192*1024*1024){
+  try{audio=await new OfflineAudioContext(1,1,rate).decodeAudioData(await f.arrayBuffer())}catch{}
+ }
+ if(id!==stamp)return
+ if(audio)message=await analyse(audio,id)
+ else{
+  if(!ctx){
+   ctx=new AudioContext({sampleRate:rate})
+   source=ctx.createMediaElementSource(song);meter=ctx.createAnalyser();meter.fftSize=N
+   source.connect(meter);source.connect(ctx.destination)
+  }
+  resetLive();live=true;message='Analyse en direct · Jusqu’à 4 fréquences'
+ }
+ if(id!==stamp)return
+ song.src=url=URL.createObjectURL(f)
+ info.textContent=message+' · Glisse pour tourner'
+ await song.play()
+ }catch(e){if(id===stamp)info.textContent=e.name==='NotAllowedError'?'Analyse terminée · Appuie sur Lecture.':'Lecture impossible · Essaie un MP4 avec son AAC ou un WAV PCM.'}
+}
+$('pick').onclick=()=>$('file').click()
+$('file').onchange=e=>{loadMedia(e.target.files[0]);e.target.value=''}
+window.ondragover=e=>e.preventDefault()
+window.ondrop=e=>{e.preventDefault();loadMedia(e.dataTransfer.files[0])}
+song.onerror=()=>info.textContent='Piste audio illisible ou absente. Essaie un MP4 avec son AAC ou un WAV PCM.'
+const g=v.getContext('2d'),{sin,cos,min,max,log2}=Math
+let yaw=0,tilt=0,auto=true,start=false,last=0,drag=null
+function draw(t,a){
+let bg=g.createRadialGradient(420,520,20,432,540,575);bg.addColorStop(0,'#142d40');bg.addColorStop(1,'#050914');g.fillStyle=bg;g.fillRect(0,0,864,1080)
+function label(x,y,s,size,col='#e9f4ff',font='Arial'){g.fillStyle=col;g.font=size+'px '+font;g.fillText(s,x,y,816)}
+label(48,64,'P R I S M    H O R I Z O N     /     0 8',18,'#78e6d7')
+label(48,131,title.length>25?title.slice(0,24)+'…':title,53,'#f1f3fc','Georgia')
+label(678,63,t.toFixed(1).replace('.',',')+' s',20,'#a6c8d9','monospace')
+const b=.32+.16*sin(a)+tilt
+function project(x,y,z){let d=x*sin(a)+z*cos(a),k=1250/(1250-d*cos(b)+y*sin(b));return [432+k*(x*cos(a)-z*sin(a)),538+k*(y*cos(b)+d*sin(b)),k]}
+function line(x,y,u,w,c,l=1){g.strokeStyle=c;g.lineWidth=l;g.beginPath();g.moveTo(x,y);g.lineTo(u,w);g.stroke()}
+for(let i=0;i<120;i++){let h=i*Math.PI/60,[x,y]=project(310*cos(h),225,310*sin(h));g.fillStyle='#87c9e377';g.fillRect(x,y,i%5?1:3,2)}
+let pts=[]
+tracks.forEach((tr,i)=>{
+let prev=null,lastT=-1,hue=hues[i]
+let start=Math.max(0,t-span),lo=0,hi=tr.length
+while(lo<hi){let mid=(lo+hi)>>1;if(tr[mid][0]<start)lo=mid+1;else hi=mid}
+now[i]=null
+for(let j=lo;j<tr.length;j++){
+let [s,f,m]=tr[j]
+if(s>t)break
+if(m<.01){prev=null;continue}
+now[i]=tr[j]
+let phase=i*1.76,u=s*(1+i*.047)+phase
+let h=u*1.04+.23*sin(.77*u+phase),r=190+65*sin(2.4*u)+36*sin(4.2*u)
+let Y=225*Math.tanh((-176*log2(f/center)+12*(s-start-span/2))/225)
+let [x,y,k]=project(r*cos(h),Y,r*sin(h))
+let fade=min(1,max(0,1-(t-s)/span)*1.45)**1.35;g.globalAlpha=fade
+let R=(.52+.48*fade)*k*(2.2+20*min(1.25,m**.55)),fresh=max(0,1-(t-s)*3.5)
+if(prev&&s-lastT<.09&&Math.abs(prev[1]-y)<125)line(...prev,x,y,'hsla('+hue+',90%,74%,.42)',1.35)
+prev=[x,y];lastT=s;pts.push({x,y,k,hue,R,fade,fresh})
+}
+})
+for(let {x,y,k,hue:H,R:r,fade,fresh:q} of pts.sort((a,b)=>a.k-b.k)){
+g.globalAlpha=fade*min(1,k*.92+q)
+let c=(l,o=1)=>'hsla('+H+',90%,'+l+'%,'+o+')'
+if(q||r>10){let z=r*(2.1+q*2),G=g.createRadialGradient(x,y,0,x,y,z);G.addColorStop(0,c(60,.34+q*.5));G.addColorStop(1,c(55,0));g.fillStyle=G;g.fillRect(x-z,y-z,2*z,2*z)}
+let G=g.createRadialGradient(x-.32*r,y-.38*r,0,x,y,r);[98,78,56,35,18,64].forEach((l,i)=>G.addColorStop([0,.14,.42,.76,.93,1][i],c(l)));g.fillStyle=G;g.beginPath();g.arc(x,y,r,0,7);g.fill()
+}
+g.globalAlpha=1
+hues.forEach((h,i)=>{
+let color='hsl('+h+',90%,70%)',p=now[i],x=52+i*199
+label(x,961,'VOIX  0'+(i+1),19,color)
+line(x,984,x+154,984,'#1c344b',4)
+if(p&&t-p[0]<.15){line(x,984,x+154*min(1,p[2]),984,color,4);label(x,1026,Math.round(p[1])+' Hz',24)}
+})
+}
+function tick(n){if(auto&&!drag)yaw+=min(50,n-last)*.00035;last=n;let t=song.currentTime;sampleLive(t);draw(t,yaw);requestAnimationFrame(tick)}
+requestAnimationFrame(tick)
+rot.onclick=()=>{auto=!auto;rot.textContent=auto?'Arrêter la rotation':'Rotation auto'}
+v.onpointerdown=e=>{v.setPointerCapture(e.pointerId);drag=e}
+v.onpointermove=e=>{if(drag){yaw+=(e.clientX-drag.clientX)*.013;tilt=max(-1.5,min(1.2,tilt+(e.clientY-drag.clientY)*.008));drag=e}}
+v.onpointerup=v.onpointercancel=()=>drag=null
+</script></html>
